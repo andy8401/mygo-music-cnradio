@@ -173,7 +173,7 @@ async function xmRetry(path, params) {
 // 云听 wins whenever the normalised names collide; xm ids are prefixed "xm:".
 // The function mutates byId / catIds / regionIds and returns merge metadata.
 async function mergeXimalaya(previous, byId, catIds, regionIds) {
-  const meta = { count: 0, skipped: 0, failures: [] };
+  const meta = { count: 0, skipped: 0, network: 0, failures: [] };
 
   // Name index of everything 云听 already has (primary source wins).
   const seen = {};
@@ -210,14 +210,25 @@ async function mergeXimalaya(previous, byId, catIds, regionIds) {
   if (!Object.keys(xmById).length) throw new Error("喜马拉雅目录为空");
 
   // 2) Region ownership (search-by-region returns station ids per province).
+  // Walk EVERY page: 6 provinces have more than one page of stations (江苏 68,
+  // 浙江 44, 山东 42, 河南 40, 广东 39, 四川 32). Reading only page 1 used to
+  // leave 48 real local stations without a region, so they fell into the
+  // "国家" bucket. A station with no location at all is a pure network radio
+  // and is skipped entirely (never added to 国家台).
   const radioRegion = {};
   const provinces = locs.filter((l) => l.type === 0 && String(l.id) !== "0");
   const locResults = await mapBatched(provinces, async (l) => {
-    const d = await xmRetry("/radio-first-page-app/search", {
-      locationTypeId: 0, pageNum: 1, pageSize: XM_PAGE_SIZE,
-      categoryId: 0, locationId: l.id,
-    });
-    return { code: String(l.id), list: d.radios || [] };
+    const list = [];
+    for (let page = 1; page <= XM_MAX_PAGES; page++) {
+      const d = await xmRetry("/radio-first-page-app/search", {
+        locationTypeId: 0, pageNum: page, pageSize: XM_PAGE_SIZE,
+        categoryId: 0, locationId: l.id,
+      });
+      const radios = d.radios || [];
+      radios.forEach((r) => list.push(r));
+      if (page * (d.pageSize || XM_PAGE_SIZE) >= (d.total || 0)) break;
+    }
+    return { code: String(l.id), list: list };
   });
   locResults.forEach((r) => {
     r.list.forEach((x) => {
@@ -240,16 +251,21 @@ async function mergeXimalaya(previous, byId, catIds, regionIds) {
 
     const id = "xm:" + key;
     const regionCode = radioRegion[key];
-    const prov = regionCode
-      ? (provinces.filter((p) => String(p.id) === regionCode)[0] || {})
-      : {};
+    if (!regionCode) {
+      // No province in any page of any location query = pure network radio.
+      // The user does not collect those; dropping here also keeps them out of
+      // the 国家台 bucket and out of every category.
+      meta.network++;
+      return;
+    }
+    const prov = provinces.filter((p) => String(p.id) === regionCode)[0] || {};
     byId[id] = {
       id: id,
       name: name,
       subtitle: x.programName ? ("正在直播：" + x.programName) : "",
       image: String(x.coverLarge || x.coverSmall || "").replace(/^http:/, "https:"),
-      provinceCode: regionCode || "0",
-      region: prov.name || "网络",
+      provinceCode: regionCode,
+      region: prov.name || "其他",
       source: "xm",
       xmId: key,
       xmCategoryId: String(x.categoryId || ""),
@@ -371,11 +387,13 @@ async function buildCatalog(previous) {
       Object.keys(previous.byId).forEach((id) => {
         const s = previous.byId[id];
         if (!s || s.source !== "xm" || byId[id]) return;
+        // Network-only stations are never collected, including on a fallback.
+        const regionKey = s.provinceCode || "0";
+        if (!regionKey || regionKey === "0") return;
         byId[id] = s;
         const cat = XM_CAT_MAP[s.xmCategoryId] || OTHER_CAT;
         if (!catIds[cat]) catIds[cat] = [];
         if (catIds[cat].indexOf(id) < 0) catIds[cat].push(id);
-        const regionKey = s.provinceCode || "0";
         if (!regionIds[regionKey]) regionIds[regionKey] = [];
         if (regionIds[regionKey].indexOf(id) < 0) regionIds[regionKey].push(id);
       });
@@ -393,6 +411,7 @@ async function buildCatalog(previous) {
     catIds: catIds,
     xmCount: xmMeta ? xmMeta.count : Object.keys(byId).filter((k) => byId[k].source === "xm").length,
     xmSkipped: xmMeta ? xmMeta.skipped : 0,
+    xmNetwork: xmMeta ? xmMeta.network : 0,
     partial: failures.length > 0,
     failures: failures,
   };
@@ -697,26 +716,15 @@ export async function browse({ page }) {
       ? (c.provinces.filter((x) => String(x.provinceCode) === key)[0] || {}).provinceName
       : (c.categories.filter((x) => String(x.id) === key)[0] || {}).categoryName;
     const local = idsOf(c, ids);
-    const sections = [{
-      title: (label || p) + " · " + t("Local stations"),
-      stations: local.map(toStation),
-    }];
-    // National stations are receivable in every region. Listing them here
-    // keeps a region page from looking "incomplete" compared with the radio.
-    if (isRegion && key !== "0") {
-      const national = idsOf(c, c.regionIds["0"], 19);
-      if (national.length) {
-        sections.push({
-          title: t("National stations (available everywhere)"),
-          stations: national.map(toStation),
-        });
-      }
-    }
+    // Region pages list only that region's own stations. National stations
+    // are reachable from the home page / region:0 and are not repeated here.
     return {
       title: label || p,
-      subtitle: local.length + t(" stations") +
-        (sections.length > 1 ? " · +" + sections[1].stations.length + " " + t("National stations") : ""),
-      sections: sections,
+      subtitle: local.length + t(" stations"),
+      sections: [{
+        title: (label || p) + " · " + t("Local stations"),
+        stations: local.map(toStation),
+      }],
     };
   }
   if (p.indexOf("playback:") === 0) return replayPage(c, p.split(":")[1]);
