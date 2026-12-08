@@ -863,10 +863,18 @@ function bridgeCandidates(mode) {
   return py.concat(ff); // auto
 }
 
-function scriptPath() {
+function pluginDir() {
   let dir = String(host.dir || "").split("\\").join("/");
   while (dir.length > 1 && dir.charAt(dir.length - 1) === "/") dir = dir.slice(0, -1);
-  return dir + "/bridge.py";
+  return dir;
+}
+
+function scriptPath() {
+  return pluginDir() + "/bridge.py";
+}
+
+function ffmpegPath() {
+  return pluginDir() + "/ffmpeg.exe";
 }
 
 async function ensureBridge(sid, hls, mode, source) {
@@ -884,7 +892,8 @@ async function ensureBridge(sid, hls, mode, source) {
     let args;
     if (cand.kind === "python") {
       args = [scriptPath(), "--url", hls, "--port", String(port),
-        "--mode", rawAac ? "aac" : "ts", "--referer", referer];
+        "--mode", rawAac ? "aac" : "ts", "--referer", referer,
+        "--ffmpeg", ffmpegPath()];
     } else {
       args = [
         "-hide_banner", "-loglevel", "error",

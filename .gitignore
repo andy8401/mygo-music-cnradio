@@ -2,4 +2,6 @@ __pycache__/
 *.pyc
 *.pyo
 *.zip
+!ffmpeg.zip
+ffmpeg.exe
 .DS_Store

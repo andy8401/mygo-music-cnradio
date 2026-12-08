@@ -1,6 +1,6 @@
 # 在线收音机 — MyGo Music 插件
 
-把 [云听 radio.cn](https://www.radio.cn/pc-portal/erji/radioStation.html) 与 [喜马拉雅电台](https://www.ximalaya.com/radio) 的直播电台接进 [MyGo Music](https://github.com/egoist/mygo-music)：合并后 **1200+ 个电台**（实测 1240，动态增减）、按同分类合并（云听 10 类原样保留 + 新增「其他」，文艺/曲艺/都市→综艺，旅游/方言/外语/综合/体育/其他→其他）、**同名电台以云听为准**、按地区/类型浏览、名称与正在直播节目搜索、云听今日节目回听，直播在播放器中持续播放。喜马拉雅只合并直播电台，不合并其节目回听；**无地区归属的纯网络台不收录，地区页不附国家台**（v1.4.0，见 1.7）。目录**缓存在本地、启动零等待读取、后台静默更新**（见 6.1）。
+把 [云听 radio.cn](https://www.radio.cn/pc-portal/erji/radioStation.html) 与 [喜马拉雅电台](https://www.ximalaya.com/radio) 的直播电台接进 [MyGo Music](https://github.com/egoist/mygo-music)：合并后 **1200+ 个电台**（实测 1240，动态增减）、按同分类合并（云听 10 类原样保留 + 新增「其他」，文艺/曲艺/都市→综艺，旅游/方言/外语/综合/体育/其他→其他）、**同名电台以云听为准**、按地区/类型浏览、名称与正在直播节目搜索、云听今日节目回听，直播在播放器中持续播放。喜马拉雅只合并直播电台，不合并其节目回听；**无地区归属的纯网络台不收录，地区页不附国家台**（v1.4.0，见 1.7）。目录**缓存在本地、启动零等待读取、后台静默更新**（见 6.1）。**v1.5.0 修复地方台/喜马拉雅台一直缓冲的问题**：桥内用自带 ffmpeg 把 22050 Hz 直播流重采样为播放器可播的 44100 Hz（见 5.3）。
 
 > **仓库**：https://github.com/andy8401/mygo-music-cnradio
 > **一键安装**（桌面端点开会唤起 MyGo Music）：`mygo-music://install-plugin?repo=andy8401/mygo-music-cnradio`
@@ -144,12 +144,14 @@ MyGo Music 是纯 Go 解码，插件的 `stream()` 只能返回 `{url, type}`，
 - **云听**（`--mode ts`）：分片是 MPEG-TS（首字节 `0x47`），剥掉 188 字节 TS 包头后抽出完整 ADTS 帧。
 - **喜马拉雅**（`--mode aac`）：`aac*` 分片本身就是裸 ADTS（首字节 `0xFF F1`），直接拼接帧、不剥 TS 头。
 
-也支持用 ffmpeg 完成同样的转封装（可选）。
+**v1.5.0 起**，桥在抽出 ADTS 帧后会探测采样率：发现是 **22050 Hz**（云听地方台、喜马拉雅台全是这个）就用随插件附带的 `ffmpeg.exe` 流式重采样为 **44100 Hz / 双声道**再推送——MyGo 播放器在这台机器上只对 44100 Hz 的直播流起播，22050 Hz 会一直缓冲（根因见 5.3）。44100 Hz 的国家台直接透传、不转码。也支持用 ffmpeg 完成纯转封装（可不重采样，`bridge` 设为 `ffmpeg`）。
 
 ```
 电台卡片 → stationNext() → stream()
-   ├─ 云听直播：签名 API → m3u8(TS) → bridge.py --mode ts → http://127.0.0.1:PORT/live.aac (aac)
-   ├─ 喜马拉雅直播：详情 API → m3u8(aac) → bridge.py --mode aac → http://127.0.0.1:PORT/live.aac (aac)
+   ├─ 云听直播：签名 API → m3u8(TS) → bridge.py --mode ts ─┐
+   ├─ 喜马拉雅直播：详情 API → m3u8(aac) → bridge.py --mode aac ─┤
+   │       └─ 22050 Hz → ffmpeg 重采样 → 44100 Hz ─┤
+   │                                               ├→ http://127.0.0.1:PORT/live.aac (aac, 44100 Hz)
    └─ 回听：listByDate → https://...m4a → 直连播放 (type: m4a, 无需桥)
 ```
 
@@ -161,7 +163,8 @@ MyGo Music 是纯 Go 解码，插件的 `stream()` 只能返回 `{url, type}`，
 | --- | --- |
 | `plugin.json` | 清单：权限、设置、侧栏导航、请求头 |
 | `index.js` | 全部插件能力：签名请求、目录缓存 + 后台静默刷新、home/browse/search/stations/stationNext/stream |
-| `bridge.py` | HLS→ADTS 本地转流桥（Python 3 标准库，`--mode ts` 云听 / `--mode aac` 喜马拉雅） |
+| `bridge.py` | HLS→ADTS 本地转流桥（Python 3 标准库，`--mode ts` 云听 / `--mode aac` 喜马拉雅；22050→44100 重采样） |
+| `ffmpeg.zip` | 随插件附带的 ffmpeg（仅 Windows，压缩包约 37 MB / 解压 105 MB）：把 22050 Hz 直播流重采样为播放器可播的 44100 Hz。桥首次运行时自动解压为 `ffmpeg.exe`（已 gitignore）；以 zip 提交是因为 GitHub 拒绝单文件超过 100 MB。缺失时自动回退到 PATH 或 `imageio-ffmpeg`。非 Windows 用户可装系统 ffmpeg 或 `pip install imageio-ffmpeg` |
 | `locales/zh-CN.json` | 中文翻译 |
 
 导出的函数（未导出的能力 MyGo Music 会自动隐藏对应界面）：
@@ -220,6 +223,8 @@ MyGo Music 是纯 Go 解码，插件的 `stream()` 只能返回 `{url, type}`，
 | 11 | `harness.mjs` v1.2.0（22 项，含喜马拉雅合并） | ALL PASS：1230 电台（含 251 喜马拉雅）、无重名、11 个分类含「其他」(99 台)、北京页 12+19、云听/喜马拉雅 ADTS、瞬时/持续 503 回退 |
 | 12 | `harness.mjs` v1.3.0（25 项，含本地缓存） | ALL PASS：缓存二次读取 `fetch delta=0`、后台定时器已排程、隔离实例实测缓存自动静默更新（`at` 更新、`fetch+104`）；其余 22 项沿用 |
 | 13 | `harness.mjs` v1.4.0（26 项，含地区修正） | **ALL PASS**：1240 电台（喜马拉雅 229）、国家台仅 19 个云听台且 `xm=0`、丢弃网络台 9 个、北京地区页 sections=1 且无附加全国台；瞬时/持续 503 回退、缓存与后台刷新沿用 |
+| 14 | `bridge.py` 重采样离线验证（v1.5.0） | 喜马拉雅 22050 流（513 KB / 1356 帧）经 ffmpeg 管线输出 **528 KB / 2711 帧全 44100 Hz**、`fff15080`、0 坏字节，与国家台可播格式一致 |
+| 15 | `harness.mjs` v1.5.0（26 项，含重采样） | **ALL PASS**：live/喜马拉雅 ADTS 头变为 `fff15080`（44100，重采样生效），其余 26 项沿用 |
 
 ### 5.1 地区完整性与限流修复（v1.1.0）
 
@@ -234,11 +239,22 @@ MyGo Music 是纯 Go 解码，插件的 `stream()` 只能返回 `{url, type}`，
 - **修复**：省份归属翻完所有分页（`XM_MAX_PAGES`，同电台目录分页逻辑）；地域表查不到的台直接丢弃、不收录；`browse(region:<code>)` 不再追加 19 个全国台。修复后国家台 = **19**（全部云听），网络台丢弃 **9** 个，总量 1249 → 1240。
 - **验证**：独立探针 `analyze-national.mjs` / `analyze-xm-split.mjs` 取证；`harness.mjs` v1.4.0 新增断言「国家台无喜马拉雅台」与「北京页 sections=1」。
 
+### 5.3 地方台/喜马拉雅台一直缓冲（v1.5.0）
+
+- **现象**：只有国家台能播，云听地方台与全部喜马拉雅台一直缓冲、不出声；播放器队列反复 `stationNext` 续播（`~1/~2…`）。
+- **取证**（研究目录只读探针 `analyze-stream.mjs` / `analyze-stream-long.mjs` / `analyze-rates.mjs`，以及直接解析播放器 `.part` 缓存）：
+  - 三类电台的流都是**干净完整的 ADTS**，逐帧扫描 0 坏字节；桥无断流（地方台连续 24s 稳定 60KB/3s），排除帧质量、断流、m3u8 坏缓存。
+  - 唯一系统性差异是**采样率**：国家台 `fff15080` = **44100 Hz**，能播、`.part` 持续增长到 19.5 MB；地方台 `fff15c40` = 22050 Hz、喜马拉雅 `fff15c80` = 22050 Hz，都卡在几百 KB 反复续播。
+  - 逐台穷举所有 URL 字段，**没有 44100 Hz 的备用流可切**；go-aac 官方虽有 22050 测试样本，但本机 MyGo 播放器实测只对 44100 Hz 直播流起播。
+- **修复**：`bridge.py` 抽出 ADTS 帧后探测首帧采样率，`< 44100` 时启动随插件附带的 `ffmpeg.exe` 流式重采样为 **44100 Hz / 双声道**（`-ar 44100 -ac 2 -c:a aac -b:a 64k -f adts`），用独立读线程避免管道死锁；44100 Hz 流直接透传。ffmpeg 按「`--ffmpeg` 显式参数 → 插件目录 → `imageio-ffmpeg` → PATH」顺序查找，缺失时不重采样、行为退回 v1.4.0。
+- **验证**：离线把喜马拉雅 22050 流喂给重采样管线，输出 2711 帧全 44100、`fff15080`、0 坏字节，与国家台可播格式逐字节一致；`harness.mjs` v1.5.0 26 项 ALL PASS。
+
 ---
 
 ## 六、限制与注意
 
-- **直播依赖 Python 3 或 ffmpeg**：回听（m4a）不需要任何外部程序，开箱即播。没装运行时时点直播会提示 `setup`，请在设置里配置。
+- **直播依赖 Python 3**：回听（m4a）不需要任何外部程序，开箱即播。没装 Python 时点直播会提示 `setup`，请在设置里配置。Windows 用户随插件自带 `ffmpeg.zip`（37 MB，首次播放自动解压出 ffmpeg.exe）；macOS/Linux 需自装 ffmpeg 或 `pip install imageio-ffmpeg`，否则 22050 Hz 的地方台/喜马拉雅台可能仍无法起播。
+- **重采样增加约 2–3 秒首播延迟**：ffmpeg 启动与 AAC 编码缓冲所致；44100 Hz 国家台无此延迟。
 - 直播延迟约 10–20 秒（HLS 分片 + 桥的节流），属正常现象。
 - 流地址的 `key/time` 有时效，插件每次播放都重新签名取新地址；切台会重启桥，同一电台复用桥。
 - `direct` 模式仅用于确认 HLS 与播放器的不兼容，正常收听不要用。
@@ -270,7 +286,7 @@ MyGo Music 是纯 Go 解码，插件的 `stream()` 只能返回 `{url, type}`，
 - 仓库：`https://github.com/andy8401/mygo-music-cnradio`，`plugin.json` 位于仓库根目录，MyGo Music 可直接安装。
 - 没有 Release 时，客户端取默认分支最新一次提交；打 tag 或推送新提交即视为新版本（新增权限会再次询问用户）。
 - 仓库已设置 topic `mygo-music-plugin`（另有 `mygo-music` / `radio` / `internet-radio` / `cnradio`），可被[官方插件目录](https://mygo-music.egoist.dev/plugins)收录。
-- 插件版本号写在 `plugin.json` 的 `version`，当前 **`1.4.0`**。
+- 插件版本号写在 `plugin.json` 的 `version`，当前 **`1.5.0`**。
 
 ### 7.1 版本记录
 
@@ -281,3 +297,4 @@ MyGo Music 是纯 Go 解码，插件的 `stream()` 只能返回 `{url, type}`，
 | `1.2.0` | **合并喜马拉雅电台**：同名以云听为准，云听 10 类原样保留 + 新增「其他」；只合并直播电台（回听仍仅云听）；ID 加 `xm:` 前缀隔离；`bridge.py` 增加 `--mode aac` 直拼裸 ADTS；总量 930+ → 1230+。 |
 | `1.3.0` | **本地缓存 + 静默更新**：启动优先读缓存（零等待/零请求），缓存不存在才同步初始化；首次命中后延时 20s 后台静默重建，每 30 分钟最多一次，失败保留旧缓存；手动刷新与后台更新互斥。 |
 | `1.4.0` | **修正国家台与地区页**：喜马拉雅省份归属翻完所有分页（48 个地方台归位）；无地区归属的 9 个纯网络台不收录；国家台只留云听 19 个；地区页不再附加全国台。总量 1249 → 1240。 |
+| `1.5.0` | **修复地方台/喜马拉雅台一直缓冲**：根因是这些台为 22050 Hz，本机 MyGo 播放器只对 44100 Hz 直播流起播；`bridge.py` 用随插件附带的 ffmpeg 把 22050→44100 重采样后推送，国家台（44100）透传。 |
